@@ -267,6 +267,17 @@ class Employee extends Authenticatable implements FilamentUser, HasName
         return $year;
     }
 
+    public function vacationNotices(): HasMany
+    {
+        return $this->hasMany(VacationNotice::class);
+    }
+
+    /** Die Belehrung über den Resturlaub für ein Jahr, falls es eine gibt. */
+    public function vacationNoticeFor(int $year): ?VacationNotice
+    {
+        return $this->vacationNotices()->where('year', $year)->first();
+    }
+
     /** Approved special-leave days taken in a year (does not draw from vacation). */
     public function specialLeaveTaken(int $year, ?Carbon $until = null): float
     {

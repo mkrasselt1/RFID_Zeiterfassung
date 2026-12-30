@@ -104,6 +104,26 @@ class EmployeeResource extends Resource
                 Tables\Columns\TextColumn::make('name')->label('Name')->searchable()->sortable(),
                 Tables\Columns\TextColumn::make('email')->label('E-Mail')->searchable(),
                 Tables\Columns\TextColumn::make('personnel_number')->label('Pers.-Nr.')->toggleable(),
+                // Nachweis der Mitwirkungsobliegenheit: ohne Belehrung und
+                // Kenntnisnahme kann gesetzlicher Urlaub nicht verfallen.
+                Tables\Columns\TextColumn::make('vacation_notice')->label('Urlaubshinweis')
+                    ->state(function (Employee $r) {
+                        $notice = $r->vacationNoticeFor((int) now()->year);
+                        if ($notice === null) {
+                            return 'offen';
+                        }
+
+                        return $notice->acknowledged()
+                            ? 'bestätigt '.$notice->acknowledged_at->format('d.m.Y')
+                            : 'gezeigt '.$notice->notified_at->format('d.m.Y');
+                    })
+                    ->badge()
+                    ->color(fn (Employee $r) => match (true) {
+                        $r->vacationNoticeFor((int) now()->year)?->acknowledged() => 'success',
+                        $r->vacationNoticeFor((int) now()->year) !== null => 'warning',
+                        default => 'gray',
+                    })
+                    ->toggleable(),
                 Tables\Columns\IconColumn::make('kiosk_enabled')->label('Ohne Karte')
                     ->boolean()
                     ->tooltip(fn (Employee $r) => $r->canStampWithoutCard()

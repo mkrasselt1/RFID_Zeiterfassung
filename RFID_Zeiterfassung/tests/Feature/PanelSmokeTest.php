@@ -844,6 +844,134 @@ class PanelSmokeTest extends TestCase
         $this->assertSame(20.0, $split->total(), 'volle vier Wochen gehen über');
     }
 
+    /**
+     * The notice is the point of the whole exercise: without proof that the
+     * employer asked and warned, statutory vacation does not expire at all.
+     */
+    public function test_notice_records_the_state_it_showed(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-01 10:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_MARCH_31, 30, 'n1@example.de');
+
+        $notice = app(\App\Services\VacationNotifier::class)->noticeFor($employee, 2026);
+
+        $this->assertNotNull($notice);
+        $this->assertSame(2026, $notice->year);
+        // 30 Anspruch plus Übertrag aus 2025. Der Mehrurlaub von 2025 war am
+        // 31.03.2026 fällig und ist im November weg, die 20 gesetzlichen nicht.
+        $this->assertSame(50.0, $notice->remaining_days);
+        // Aufgeteilt nach Töpfen, über beide Jahre: gesetzlich sind die 20 aus
+        // dem Übertrag plus die 20 aus 2026, Mehrurlaub die 10 aus 2026.
+        $this->assertSame(40.0, $notice->statutory_days);
+        $this->assertSame(10.0, $notice->extra_days);
+        $this->assertSame(
+            $notice->remaining_days,
+            $notice->statutory_days + $notice->extra_days,
+            'die Töpfe müssen den offenen Rest ergeben',
+        );
+        $this->assertSame('2027-03-31', $notice->deadline->toDateString(), 'Frist aus der Vertragsregel');
+        $this->assertNull($notice->acknowledged_at);
+    }
+
+    /** Without an agreed expiry there is no deadline to state. */
+    public function test_notice_states_no_deadline_without_a_rule(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-01 10:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_NONE, 30, 'n2@example.de');
+
+        $notice = app(\App\Services\VacationNotifier::class)->noticeFor($employee, 2026);
+
+        $this->assertNull($notice->deadline, 'eine Frist zu erfinden wäre eine falsche Belehrung');
+    }
+
+    /** Nothing open, nothing to warn about. */
+    public function test_no_notice_when_nothing_is_open(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-01 10:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_YEAR_END, 20, 'n3@example.de');
+        // 20 Anspruch, 20 genommen, kein Übertrag (Mehrurlaub verfällt, gesetzlich = 20 … )
+        $employee->contracts()->first()->update(['valid_from' => '2026-01-01']);
+        $this->approveVacation($employee, '2026-02-02', '2026-02-27');   // 20 Arbeitstage
+
+        $this->assertSame(0.0, $employee->fresh()->vacationAvailable(2026));
+        $this->assertNull(app(\App\Services\VacationNotifier::class)->noticeFor($employee->fresh(), 2026));
+    }
+
+    /** A second run refreshes an unacknowledged notice instead of adding one. */
+    public function test_notice_is_refreshed_while_unacknowledged(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-01 10:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_NONE, 30, 'n4@example.de');
+        $notifier = app(\App\Services\VacationNotifier::class);
+
+        $first = $notifier->noticeFor($employee, 2026);
+        $this->assertSame(60.0, $first->remaining_days);
+
+        // Zwischendurch Urlaub genommen, dann erneut aufgerufen. Er muss vor dem
+        // Stichtag liegen — spätere Tage zählen zu Recht noch nicht mit.
+        $this->approveVacation($employee, '2026-10-05', '2026-10-09');
+        $second = $notifier->noticeFor($employee->fresh(), 2026);
+
+        $this->assertSame($first->id, $second->id, 'dieselbe Belehrung, aufgefrischt');
+        $this->assertSame(55.0, $second->remaining_days);
+        $this->assertSame(1, \App\Models\VacationNotice::count());
+    }
+
+    /** Once acknowledged the notice is evidence and must not be rewritten. */
+    public function test_acknowledged_notice_is_frozen(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-01 10:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_NONE, 30, 'n5@example.de');
+        $notifier = app(\App\Services\VacationNotifier::class);
+
+        $notice = $notifier->noticeFor($employee, 2026);
+        $notice->acknowledge();
+        $acknowledgedAt = $notice->acknowledged_at;
+
+        // Vor dem Stichtag, damit der Test etwas beweist: ohne das Einfrieren
+        // stünden hier 55 statt der festgehaltenen 60.
+        $this->approveVacation($employee, '2026-10-05', '2026-10-09');
+        $this->assertSame(55.0, $employee->fresh()->vacationAvailable(2026, Carbon::now()),
+            'gerechnet wären es jetzt 55');
+
+        $again = $notifier->noticeFor($employee->fresh(), 2026);
+
+        $this->assertSame(60.0, $again->remaining_days, 'der Stand von damals bleibt stehen');
+        $this->assertEquals($acknowledgedAt, $again->acknowledged_at);
+    }
+
+    /** Acknowledging twice changes nothing. */
+    public function test_acknowledging_twice_keeps_the_first_timestamp(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-01 10:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_NONE, 30, 'n6@example.de');
+        $notice = app(\App\Services\VacationNotifier::class)->noticeFor($employee, 2026);
+
+        $notice->acknowledge();
+        $first = $notice->acknowledged_at;
+
+        $this->travelTo(Carbon::parse('2026-11-02 10:00:00'));
+        $notice->acknowledge();
+
+        $this->assertEquals($first, $notice->fresh()->acknowledged_at);
+    }
+
+    /** The page renders for an ordinary employee and records the acknowledgement. */
+    public function test_vacation_page_lets_an_employee_acknowledge(): void
+    {
+        $this->travelTo(Carbon::parse('2026-11-01 10:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_MARCH_31, 30, 'page@example.de');
+
+        $this->actingAs($employee)->get('/admin/my-vacation')->assertSuccessful();
+
+        \Livewire\Livewire::actingAs($employee)
+            ->test(\App\Filament\Pages\MyVacation::class)
+            ->assertSuccessful()
+            ->call('acknowledge');
+
+        $this->assertNotNull($employee->vacationNoticeFor(2026)?->acknowledged_at);
+    }
+
     private function approveVacation(Employee $employee, string $start, string $end, bool $halfDay = false): void
     {
         $employee->absences()->create([
