@@ -33,10 +33,26 @@ class Contract extends Model
     /** Daily deviations below this many minutes don't accumulate. */
     public const DEFAULT_BALANCE_TOLERANCE = 5;
 
+    /**
+     * Verfall des übergesetzlichen Urlaubs. Nur für den Teil über dem
+     * gesetzlichen Mindesturlaub — der verfällt nicht nach Kalender.
+     */
+    public const EXTRA_VACATION_NONE = 'none';
+
+    public const EXTRA_VACATION_YEAR_END = 'year_end';
+
+    public const EXTRA_VACATION_MARCH_31 = 'march_31';
+
+    public const EXTRA_VACATION_RULES = [
+        self::EXTRA_VACATION_NONE => 'Kein Verfall (Voreinstellung)',
+        self::EXTRA_VACATION_YEAR_END => 'Verfällt zum 31.12.',
+        self::EXTRA_VACATION_MARCH_31 => 'Verfällt zum 31.03. des Folgejahres',
+    ];
+
     protected $fillable = [
         'employee_id', 'title', 'valid_from', 'valid_to',
         'worktime_model', 'target_hours', 'workdays', 'vacation_days_per_year',
-        'break_rules', 'balance_tolerance_minutes',
+        'break_rules', 'balance_tolerance_minutes', 'extra_vacation_expiry',
     ];
 
     protected $casts = [
@@ -136,6 +152,14 @@ class Contract extends Model
     }
 
     /** Tolerance in minutes for this contract: its own override, or the global one. */
+    /** Vereinbarter Verfall des Mehrurlaubs; Unbekanntes gilt als kein Verfall. */
+    public function extraVacationExpiry(): string
+    {
+        $rule = $this->extra_vacation_expiry ?? self::EXTRA_VACATION_NONE;
+
+        return isset(self::EXTRA_VACATION_RULES[$rule]) ? $rule : self::EXTRA_VACATION_NONE;
+    }
+
     public function balanceTolerance(): int
     {
         return $this->balance_tolerance_minutes !== null

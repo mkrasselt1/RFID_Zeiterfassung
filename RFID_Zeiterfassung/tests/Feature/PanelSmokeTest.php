@@ -738,6 +738,112 @@ class PanelSmokeTest extends TestCase
         $this->assertSame(30.0, $report['vacation_entitlement']);
     }
 
+    /** Employee with a contract that has an expiry rule for the extra days. */
+    private function employeeWithExpiryRule(string $rule, float $days = 30, string $email = 'x@example.de'): Employee
+    {
+        $employee = $this->makeEmployee(Employee::ROLE_EMPLOYEE, $email);
+        $employee->contracts()->create([
+            'valid_from' => '2025-01-01',
+            'worktime_model' => Contract::MODEL_DAILY,
+            'target_hours' => 8,
+            'workdays' => [1, 2, 3, 4, 5],
+            'vacation_days_per_year' => $days,
+            'extra_vacation_expiry' => $rule,
+        ]);
+
+        return $employee->fresh();
+    }
+
+    /** Four weeks in the contract's own workdays, capped at the entitlement. */
+    public function test_statutory_share_follows_the_contract_workdays(): void
+    {
+        $fiveDays = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_NONE, 30, 'five@example.de');
+        $this->assertSame(20.0, \App\Services\VacationAccount::statutoryDays(
+            $fiveDays->contractForVacationYear(2025)
+        ), 'Fünftagewoche: vier Wochen sind 20 Tage');
+
+        $sixDays = $this->makeEmployee(Employee::ROLE_EMPLOYEE, 'six@example.de');
+        $sixDays->contracts()->create([
+            'valid_from' => '2025-01-01', 'worktime_model' => Contract::MODEL_DAILY,
+            'target_hours' => 8, 'workdays' => [1, 2, 3, 4, 5, 6], 'vacation_days_per_year' => 30,
+        ]);
+        $this->assertSame(24.0, \App\Services\VacationAccount::statutoryDays(
+            $sixDays->fresh()->contractForVacationYear(2025)
+        ), 'Sechstagewoche: die 24 Werktage des BUrlG');
+    }
+
+    /**
+     * With no agreement nothing expires — 30 days untouched carry over whole.
+     */
+    public function test_without_a_rule_everything_carries_over(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_NONE, 30, 'none@example.de');
+
+        $split = $employee->vacationCarryoverSplit(2026);
+        $this->assertSame(20.0, $split->statutory);
+        $this->assertSame(10.0, $split->extra);
+        $this->assertSame(30.0, $split->total());
+    }
+
+    /** "Expires on 31.12." drops the extra days and keeps the statutory ones. */
+    public function test_year_end_rule_drops_only_the_extra_days(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_YEAR_END, 30, 'ye@example.de');
+
+        $split = $employee->vacationCarryoverSplit(2026);
+        $this->assertSame(20.0, $split->statutory, 'der gesetzliche Teil bleibt');
+        $this->assertSame(0.0, $split->extra, 'der Mehrurlaub ist weg');
+    }
+
+    /** "Expires on 31.03." keeps the extra days until that date, then drops them. */
+    public function test_march_rule_keeps_the_extra_days_until_the_deadline(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_MARCH_31, 30, 'mar@example.de');
+
+        $before = $employee->vacationCarryoverSplit(2026, Carbon::parse('2026-03-15'));
+        $this->assertSame(10.0, $before->extra, 'vor dem 31.03. noch da');
+
+        $onDeadline = $employee->vacationCarryoverSplit(2026, Carbon::parse('2026-03-31'));
+        $this->assertSame(10.0, $onDeadline->extra, 'am Stichtag selbst noch da');
+
+        $after = $employee->vacationCarryoverSplit(2026, Carbon::parse('2026-04-01'));
+        $this->assertSame(0.0, $after->extra, 'danach verfallen');
+        $this->assertSame(20.0, $after->statutory, 'der gesetzliche Teil bleibt auch danach');
+    }
+
+    /** Extra days from two years back are gone under the March rule. */
+    public function test_march_rule_does_not_keep_older_extra_days(): void
+    {
+        $this->travelTo(Carbon::parse('2027-06-01 12:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_MARCH_31, 30, 'old@example.de');
+
+        // 2025 und 2026 ohne Urlaub: nur der Mehrurlaub aus 2026 kann noch leben.
+        $split = $employee->vacationCarryoverSplit(2027, Carbon::parse('2027-02-01'));
+        $this->assertSame(40.0, $split->statutory, 'zweimal 20 gesetzlich');
+        $this->assertSame(10.0, $split->extra, 'nur der Mehrurlaub aus dem Vorjahr');
+    }
+
+    /**
+     * Taken days come off the pot that expires first, so what survives is what
+     * lasts longest — the reading that favours the employee.
+     */
+    public function test_taken_days_come_off_the_extra_pot_first(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_YEAR_END, 30, 'ord@example.de');
+
+        // 2025: zehn Arbeitstage Urlaub — genau der Mehrurlaub.
+        $this->approveVacation($employee, '2025-03-03', '2025-03-14');
+
+        $split = $employee->vacationCarryoverSplit(2026);
+        $this->assertSame(20.0, $split->statutory, 'der gesetzliche Teil ist unangetastet');
+        $this->assertSame(0.0, $split->extra);
+        $this->assertSame(20.0, $split->total(), 'volle vier Wochen gehen über');
+    }
+
     private function approveVacation(Employee $employee, string $start, string $end, bool $halfDay = false): void
     {
         $employee->absences()->create([

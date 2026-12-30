@@ -39,7 +39,20 @@ class ContractsRelationManager extends RelationManager
                 ->columns(7)
                 ->visible(fn (Forms\Get $get) => $get('worktime_model') !== Contract::MODEL_TRACKING),
             Forms\Components\TextInput::make('vacation_days_per_year')->label('Urlaubstage / Jahr')
-                ->numeric()->step(0.5),
+                ->numeric()->step(0.5)
+                ->helperText(fn (Forms\Get $get) => 'Davon gesetzlicher Mindesturlaub: '
+                    .\App\Models\Absence::formatDays(
+                        4 * max(count((array) ($get('workdays') ?: [1, 2, 3, 4, 5])), 1)
+                    ).' Tage (vier Wochen, § 3 BUrlG). Der Rest ist Mehrurlaub.'),
+            Forms\Components\Select::make('extra_vacation_expiry')
+                ->label('Verfall des Mehrurlaubs')
+                ->options(Contract::EXTRA_VACATION_RULES)
+                ->default(Contract::EXTRA_VACATION_NONE)
+                ->selectablePlaceholder(false)
+                ->helperText('Gilt nur für die Tage über dem gesetzlichen Mindesturlaub. '
+                    .'Der gesetzliche Teil verfällt nicht nach Kalender: nach der '
+                    .'Rechtsprechung zu § 7 Abs. 3 BUrlG nur dann, wenn der Betrieb zur '
+                    .'Urlaubsnahme aufgefordert und über den Verfall belehrt hat.'),
             Forms\Components\TextInput::make('balance_tolerance_minutes')
                 ->label('Toleranz pro Tag (Min.)')
                 ->numeric()->minValue(0)->maxValue(600)
@@ -106,6 +119,15 @@ class ContractsRelationManager extends RelationManager
                     ->formatStateUsing(fn (string $state) => Contract::MODELS[$state] ?? $state),
                 Tables\Columns\TextColumn::make('target_hours')->label('Soll')->placeholder('-'),
                 Tables\Columns\TextColumn::make('vacation_days_per_year')->label('Urlaub/J')->placeholder('-'),
+                Tables\Columns\TextColumn::make('extra_vacation_expiry')->label('Mehrurlaub')->badge()
+                    ->formatStateUsing(fn (?string $state) => match ($state) {
+                        Contract::EXTRA_VACATION_YEAR_END => '31.12.',
+                        Contract::EXTRA_VACATION_MARCH_31 => '31.03.',
+                        default => 'kein Verfall',
+                    })
+                    ->color(fn (?string $state) => $state === Contract::EXTRA_VACATION_NONE
+                        || $state === null ? 'gray' : 'warning')
+                    ->toggleable(),
                 Tables\Columns\TextColumn::make('balance_tolerance_minutes')->label('Toleranz')
                     ->formatStateUsing(fn (?int $state) => $state === null ? 'global' : $state.' min')
                     ->color(fn (?int $state) => $state === null ? 'gray' : null),

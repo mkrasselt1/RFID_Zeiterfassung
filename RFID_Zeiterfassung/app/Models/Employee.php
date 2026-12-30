@@ -140,7 +140,17 @@ class Employee extends Authenticatable implements FilamentUser, HasName
      */
     public function vacationEntitlement(int $year): ?float
     {
-        $contract = $this->contracts()
+        $contract = $this->contractForVacationYear($year);
+
+        return $contract?->vacation_days_per_year === null
+            ? null
+            : (float) $contract->vacation_days_per_year;
+    }
+
+    /** Der für ein Urlaubsjahr maßgebliche Vertrag: der zuletzt im Jahr gültige. */
+    public function contractForVacationYear(int $year): ?Contract
+    {
+        return $this->contracts()
             ->whereDate('valid_from', '<=', Carbon::create($year, 12, 31)->toDateString())
             ->where(function ($q) use ($year) {
                 $q->whereNull('valid_to')
@@ -148,10 +158,6 @@ class Employee extends Authenticatable implements FilamentUser, HasName
             })
             ->orderByDesc('valid_from')
             ->first();
-
-        return $contract?->vacation_days_per_year === null
-            ? null
-            : (float) $contract->vacation_days_per_year;
     }
 
     /** Approved vacation days taken in a year, optionally only up to a cut-off. */
@@ -219,26 +225,15 @@ class Employee extends Authenticatable implements FilamentUser, HasName
      * zwar ein Anspruch bestand, aber kein genommener Urlaub erfasst ist — und
      * jedes dieser Jahre schlüge mit dem vollen Anspruch zu Buche.
      */
-    public function vacationCarryover(int $year): float
+    public function vacationCarryover(int $year, ?Carbon $asOf = null): float
     {
-        $firstYear = $this->vacationFirstYear();
-        if ($firstYear === null || $firstYear >= $year) {
-            return 0.0;
-        }
+        return \App\Services\VacationAccount::carriedInto($this, $year, $asOf)->total();
+    }
 
-        $carry = 0.0;
-        for ($y = $firstYear; $y < $year; $y++) {
-            $entitlement = $this->vacationEntitlement($y);
-            if ($entitlement === null) {
-                // Kein gepflegter Anspruch: das Jahr trägt nichts bei. Hier
-                // `0 - genommen` zu rechnen, zöge einen Minusübertrag auf, nur
-                // weil ein alter Vertrag unvollständig ist.
-                continue;
-            }
-            $carry += $entitlement - $this->vacationTaken($y);
-        }
-
-        return $carry;
+    /** Der Übertrag getrennt nach gesetzlichem Anspruch und Mehrurlaub. */
+    public function vacationCarryoverSplit(int $year, ?Carbon $asOf = null): \App\Services\VacationAccount
+    {
+        return \App\Services\VacationAccount::carriedInto($this, $year, $asOf);
     }
 
     /**
@@ -249,14 +244,14 @@ class Employee extends Authenticatable implements FilamentUser, HasName
     {
         $balance = $this->vacationBalance($year, $until);
 
-        return $balance === null ? null : $balance + $this->vacationCarryover($year);
+        return $balance === null ? null : $balance + $this->vacationCarryover($year, $until);
     }
 
     /**
      * Das erste Jahr, das in den Übertrag eingeht — Go-Live, sonst der erste
      * Vertrag, je nachdem was später liegt.
      */
-    private function vacationFirstYear(): ?int
+    public function vacationFirstYear(): ?int
     {
         $firstContract = $this->contracts()->orderBy('valid_from')->value('valid_from');
         if ($firstContract === null) {
