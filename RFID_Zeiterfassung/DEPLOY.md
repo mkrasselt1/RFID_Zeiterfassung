@@ -135,6 +135,26 @@ oder neu angelegt wird. Wird die Installation umgezogen, nimmt man sie mit —
 neu erzeugte machen alle bereits erteilten Zugriffstoken ungültig, und die
 Assistenten müssen sich erneut anmelden.
 
+### Ohne Dateien: Schlüssel in die `.env`
+
+Dateien sind nur der Rückfall. Stehen `PASSPORT_PRIVATE_KEY` und
+`PASSPORT_PUBLIC_KEY` in der Umgebung, nimmt Passport die und rührt `storage/`
+nicht an. Das ist der ruhigere Weg überall dort, wo das Verzeichnis nicht
+beschreibbar ist, bei jeder Bereitstellung neu entsteht oder der Pfad nicht
+stimmt:
+
+```bash
+php artisan passport:keys-env --generate
+```
+
+Der Befehl gibt die beiden Zeilen fertig aus (Zeilenumbrüche als `\n`, so
+verlangt es eine `.env`). Nach dem Eintragen `php artisan config:clear`, und
+bei gecachter Konfiguration `config:cache` erneut — sonst gilt der alte Stand
+weiter. Der private Schlüssel ist dann wie das Datenbankpasswort zu behandeln.
+
+*Einstellungen → KI-Schnittstelle* zeigt an, welcher der beiden Wege gerade
+greift, und bei Dateien auch, ob das Verzeichnis überhaupt beschreibbar ist.
+
 ## Schema-Update ohne SSH
 
 Wo `php artisan migrate --force` nicht läuft, liegt das passende SQL unter

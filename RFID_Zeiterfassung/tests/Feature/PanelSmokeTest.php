@@ -1024,6 +1024,20 @@ class PanelSmokeTest extends TestCase
         }
     }
 
+    /** Keys from the environment need no files at all. */
+    public function test_settings_accept_keys_from_the_environment(): void
+    {
+        $admin = $this->makeEmployee(Employee::ROLE_ADMIN, 'keys-env@example.de');
+        config([
+            'passport.private_key' => '-----BEGIN PRIVATE KEY-----\nx\n-----END PRIVATE KEY-----',
+            'passport.public_key' => '-----BEGIN PUBLIC KEY-----\nx\n-----END PUBLIC KEY-----',
+        ]);
+
+        $this->actingAs($admin)->get('/admin/manage-settings')
+            ->assertSuccessful()
+            ->assertSee('aus der Umgebung', escape: false);
+    }
+
     /** With the keys in place it says so instead. */
     public function test_settings_report_working_oauth_keys(): void
     {

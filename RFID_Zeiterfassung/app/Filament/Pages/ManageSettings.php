@@ -195,24 +195,48 @@ class ManageSettings extends Page implements HasForms
      */
     protected static function oauthKeyStatus(): string
     {
+        // Passport nimmt die Schlüssel aus der Umgebung, wenn sie dort stehen,
+        // und greift nur sonst zur Datei.
+        if (filled(config('passport.private_key')) && filled(config('passport.public_key'))) {
+            return '<span style="color:#0ca30c;font-weight:600;">Einsatzbereit.</span> '
+                .'Die Schlüssel kommen aus der Umgebung (<code>PASSPORT_PRIVATE_KEY</code>), '
+                .'Dateien werden dafür nicht gebraucht.';
+        }
+
         $missing = [];
+        $paths = [];
         foreach (['oauth-private.key', 'oauth-public.key'] as $file) {
             $path = \Laravel\Passport\Passport::keyPath($file);
-            if (! is_file($path) || ! is_readable($path)) {
-                $missing[] = $file;
+            $paths[] = $path;
+            if (! is_file($path)) {
+                $missing[] = $file.' (fehlt)';
+            } elseif (! is_readable($path)) {
+                $missing[] = $file.' (nicht lesbar)';
             }
         }
 
         if ($missing === []) {
             return '<span style="color:#0ca30c;font-weight:600;">Einsatzbereit.</span> '
-                .'Die OAuth-Schlüssel liegen vor; Assistenten können sich anmelden.';
+                .'Die Schlüsseldateien liegen unter <code>'.e(dirname($paths[0])).'</code>.';
         }
 
+        // Der häufigste Grund, warum `passport:keys` in einer Bereitstellung
+        // nichts hinterlässt: das Verzeichnis ist für den ausführenden Benutzer
+        // nicht beschreibbar. Das steht hier, statt es raten zu lassen.
+        $dir = dirname($paths[0]);
+        $writable = is_dir($dir) && is_writable($dir);
+
         return '<span style="color:#d03b3b;font-weight:600;">Anmeldung nicht möglich.</span> '
-            .'Es fehlt: '.e(implode(', ', $missing)).'. '
-            .'Einmalig <code>php artisan passport:keys</code> ausführen — danach muss der '
-            .'Webserver die Dateien unter <code>storage/</code> lesen können. '
-            .'Ohne sie scheitert der Login mit „Invalid key supplied".';
+            .e(implode(', ', $missing)).'<br>'
+            .'Erwartet unter <code>'.e($dir).'</code> — '
+            .($writable
+                ? 'das Verzeichnis ist beschreibbar, <code>php artisan passport:keys</code> '
+                    .'sollte also durchlaufen.'
+                : '<strong>dieses Verzeichnis ist nicht beschreibbar</strong>, '
+                    .'<code>passport:keys</code> kann dort nichts anlegen.')
+            .'<br>Alternative ohne Dateien: <code>php artisan passport:keys-env</code> gibt die '
+            .'Schlüssel als Zeilen für die <code>.env</code> aus — dann braucht es weder '
+            .'Schreibrechte noch den richtigen Pfad.';
     }
 
     public function save(): void
