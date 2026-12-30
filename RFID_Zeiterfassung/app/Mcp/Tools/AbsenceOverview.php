@@ -14,16 +14,36 @@ use Laravel\Mcp\Server\Tool;
 
 #[Description(
     'Listet Abwesenheiten — Urlaub, Krank, Sonderurlaub, Unbezahlt, '.
-    'Überstundenabbau. Wahlweise für einen Mitarbeiter oder für alle, und nach '.
-    'Status gefiltert. Nützlich für die Frage, was noch zu genehmigen ist.'
+    'Überstundenabbau. Für die angemeldete Person, und für Personal und '.
+    'Administration wahlweise für eine bestimmte oder für alle. Nach Status '.
+    'gefiltert nützlich für die Frage, was noch zu genehmigen ist.'
 )]
 class AbsenceOverview extends Tool
 {
+    use ResolvesEmployeeAccess;
+
     public function handle(Request $request): Response
     {
+        $actor = $this->actor();
+        if ($actor === null) {
+            return Response::error('Nicht angemeldet.');
+        }
+
         $employeeId = $request->get('employee_id');
-        if ($employeeId !== null && Employee::find($employeeId) === null) {
-            return Response::error('Mitarbeiter nicht gefunden. Kennung über employee_lookup ermitteln.');
+
+        if ($this->actorManagesPeople()) {
+            // Personal und Administration dürfen auch über alle fragen; eine
+            // angegebene Kennung muss es dann aber geben.
+            if ($employeeId !== null && Employee::find($employeeId) === null) {
+                return Response::error('Mitarbeiter nicht gefunden. Kennung über employee_lookup ermitteln.');
+            }
+        } else {
+            // Alle anderen sehen ausschließlich ihre eigenen Abwesenheiten —
+            // auch dann, wenn sie keine oder eine fremde Kennung mitschicken.
+            if ($employeeId !== null && (int) $employeeId !== (int) $actor->id) {
+                return Response::error('Mitarbeiter nicht gefunden oder kein Zugriff.');
+            }
+            $employeeId = $actor->id;
         }
 
         $status = $request->get('status');
@@ -78,7 +98,9 @@ class AbsenceOverview extends Tool
     {
         return [
             'employee_id' => $schema->integer()
-                ->description('Kennung des Mitarbeiters. Ohne Angabe alle Mitarbeiter.'),
+                ->description('Kennung des Mitarbeiters. Ohne Angabe alle Mitarbeiter — das '
+                    .'dürfen allerdings nur Personal und Administration; alle anderen sehen '
+                    .'immer nur ihre eigenen.'),
             'status' => $schema->string()
                 ->description('Filter: pending, approved, rejected oder cancelled.'),
             'from' => $schema->string()

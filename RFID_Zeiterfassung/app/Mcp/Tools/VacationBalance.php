@@ -21,11 +21,13 @@ use Laravel\Mcp\Server\Tool;
 )]
 class VacationBalance extends Tool
 {
+    use ResolvesEmployeeAccess;
+
     public function handle(Request $request): Response
     {
-        $employee = Employee::find($request->get('employee_id'));
-        if ($employee === null) {
-            return Response::error('Mitarbeiter nicht gefunden. Kennung über employee_lookup ermitteln.');
+        [$employee, $denied] = $this->resolveEmployee($request->get('employee_id'));
+        if ($denied !== null) {
+            return $denied;
         }
 
         $year = (int) ($request->get('year') ?: now()->year);
@@ -88,8 +90,9 @@ class VacationBalance extends Tool
     {
         return [
             'employee_id' => $schema->integer()
-                ->description('Kennung des Mitarbeiters, siehe employee_lookup.')
-                ->required(),
+                ->description('Kennung des Mitarbeiters, siehe employee_lookup. Ohne Angabe '
+                    .'die angemeldete Person selbst. Fremde Mitarbeiter dürfen nur Personal '
+                    .'und Administration abfragen.'),
             'year' => $schema->integer()
                 ->description('Urlaubsjahr. Ohne Angabe das laufende Jahr.'),
         ];

@@ -21,13 +21,15 @@ use Laravel\Mcp\Server\Tool;
 )]
 class WorkTimeOverview extends Tool
 {
+    use ResolvesEmployeeAccess;
+
     private const MAX_DAYS = 62;
 
     public function handle(Request $request): Response
     {
-        $employee = Employee::find($request->get('employee_id'));
-        if ($employee === null) {
-            return Response::error('Mitarbeiter nicht gefunden. Kennung über employee_lookup ermitteln.');
+        [$employee, $denied] = $this->resolveEmployee($request->get('employee_id'));
+        if ($denied !== null) {
+            return $denied;
         }
 
         $from = Carbon::parse($request->get('from'))->startOfDay();
@@ -102,8 +104,9 @@ class WorkTimeOverview extends Tool
     {
         return [
             'employee_id' => $schema->integer()
-                ->description('Kennung des Mitarbeiters, siehe employee_lookup.')
-                ->required(),
+                ->description('Kennung des Mitarbeiters, siehe employee_lookup. Ohne Angabe '
+                    .'die angemeldete Person selbst. Fremde Mitarbeiter dürfen nur Personal '
+                    .'und Administration abfragen.'),
             'from' => $schema->string()
                 ->description('Erster Tag, Format JJJJ-MM-TT.')
                 ->required(),

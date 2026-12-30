@@ -17,8 +17,26 @@ use Laravel\Mcp\Server\Tool;
 )]
 class EmployeeLookup extends Tool
 {
+    use ResolvesEmployeeAccess;
+
     public function handle(Request $request): Response
     {
+        $actor = $this->actor();
+        if ($actor === null) {
+            return Response::error('Nicht angemeldet.');
+        }
+
+        // Wer keine Personalverantwortung hat, sieht hier nur sich selbst. Eine
+        // Mitarbeiterliste ist für sich genommen schon eine Auskunft über
+        // andere Leute.
+        if (! $this->actorManagesPeople()) {
+            return Response::text(sprintf(
+                "Ihre Kennung: #%d  %s  <%s>\n\n".
+                'Die Liste aller Mitarbeiter ist Personal und Administration vorbehalten.',
+                $actor->id, $actor->name, $actor->email,
+            ));
+        }
+
         $query = trim((string) $request->get('query', ''));
 
         $employees = Employee::query()

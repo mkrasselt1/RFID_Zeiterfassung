@@ -14,6 +14,7 @@ use App\Services\WorktimeService;
 use Carbon\Carbon;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Hash;
+use Laravel\Passport\Passport;
 use Tests\TestCase;
 
 class PanelSmokeTest extends TestCase
@@ -972,12 +973,15 @@ class PanelSmokeTest extends TestCase
         $this->assertNotNull($employee->vacationNoticeFor(2026)?->acknowledged_at);
     }
 
-    private function mcp(array $payload, ?string $token = 'mcp-test-token')
+    /** Als angemeldete Person über den api-Guard, wie nach dem OAuth-Login. */
+    private function mcp(array $payload, ?Employee $as = null)
     {
-        return $this->withHeaders(array_filter([
-            'Authorization' => $token ? "Bearer {$token}" : null,
-            'Accept' => 'application/json, text/event-stream',
-        ]))->postJson('/mcp/zeiterfassung', $payload + ['jsonrpc' => '2.0', 'id' => 1]);
+        if ($as !== null) {
+            Passport::actingAs($as, ['mcp']);
+        }
+
+        return $this->withHeaders(['Accept' => 'application/json, text/event-stream'])
+            ->postJson('/mcp/zeiterfassung', $payload + ['jsonrpc' => '2.0', 'id' => 1]);
     }
 
     private function mcpText($response): string
@@ -985,38 +989,39 @@ class PanelSmokeTest extends TestCase
         return (string) ($response->json('result.content.0.text') ?? '');
     }
 
-    /**
-     * Behind this endpoint are personnel records. Without a token it must be
-     * shut, not open — a site that updates and knows nothing of MCP should not
-     * hand out its data because this software gained a feature.
-     */
-    public function test_mcp_is_closed_without_a_token(): void
+    private function mcpCall(Employee $as, string $tool, array $arguments = [])
     {
-        Setting::put('mcp_token', '');
-        Setting::flushCache();
-
-        $this->mcp(['method' => 'tools/list'], token: null)->assertStatus(503);
-        $this->mcp(['method' => 'tools/list'])->assertStatus(503);
+        return $this->mcp([
+            'method' => 'tools/call',
+            'params' => ['name' => $tool, 'arguments' => $arguments],
+        ], as: $as);
     }
 
-    /** With a token set, only the right one gets in. */
-    public function test_mcp_requires_the_configured_token(): void
+    /** Behind this endpoint are personnel records: no login, no answer. */
+    public function test_mcp_requires_a_login(): void
     {
-        Setting::put('mcp_token', 'mcp-test-token');
-        Setting::flushCache();
-
-        $this->mcp(['method' => 'tools/list'], token: null)->assertStatus(401);
-        $this->mcp(['method' => 'tools/list'], token: 'falsch')->assertStatus(401);
-        $this->mcp(['method' => 'tools/list'])->assertStatus(200);
+        $this->mcp(['method' => 'tools/list'])->assertStatus(401);
     }
 
-    /** The tools are offered and carry German descriptions. */
+    /** The OAuth metadata a client needs to start the login is published. */
+    public function test_mcp_publishes_its_oauth_metadata(): void
+    {
+        $this->getJson('/.well-known/oauth-protected-resource')
+            ->assertStatus(200)
+            ->assertJsonStructure(['resource', 'authorization_servers']);
+
+        $this->getJson('/.well-known/oauth-authorization-server')
+            ->assertStatus(200)
+            ->assertJsonPath('code_challenge_methods_supported', ['S256'])
+            ->assertJsonStructure(['authorization_endpoint', 'token_endpoint', 'registration_endpoint']);
+    }
+
+    /** The tools are offered once logged in. */
     public function test_mcp_lists_its_tools(): void
     {
-        Setting::put('mcp_token', 'mcp-test-token');
-        Setting::flushCache();
+        $employee = $this->makeEmployee(Employee::ROLE_EMPLOYEE, 'mcp-list@example.de');
 
-        $names = collect($this->mcp(['method' => 'tools/list'])->json('result.tools'))
+        $names = collect($this->mcp(['method' => 'tools/list'], as: $employee)->json('result.tools'))
             ->pluck('name')->all();
 
         $this->assertEqualsCanonicalizing([
@@ -1025,35 +1030,90 @@ class PanelSmokeTest extends TestCase
         ], $names);
     }
 
-    /** Looking someone up returns the id the other tools need. */
-    public function test_mcp_employee_lookup_finds_a_person(): void
+    /**
+     * The point of the OAuth switch: the server knows who is asking. An
+     * employee sees their own figures without naming an id.
+     */
+    public function test_mcp_defaults_to_the_logged_in_person(): void
     {
-        $this->seed();
-        Setting::put('mcp_token', 'mcp-test-token');
-        Setting::flushCache();
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->makeEmployeeWithVacation(30, validFrom: '2026-01-01', email: 'self@example.de');
 
-        $text = $this->mcpText($this->mcp(['method' => 'tools/call', 'params' => [
-            'name' => 'employee-lookup', 'arguments' => ['query' => 'max'],
-        ]]));
+        $text = $this->mcpText($this->mcpCall($employee, 'vacation-balance'));
 
-        $this->assertStringContainsString('Max Mustermann', $text);
-        $this->assertStringContainsString('max@example.de', $text);
+        $this->assertStringContainsString($employee->name, $text);
+        $this->assertStringContainsString('Anspruch:            30 Tage', $text);
     }
 
-    /**
-     * The vacation answer must carry the legal caveat, otherwise an assistant
-     * reads the expiry rule and concludes that statutory days are gone.
-     */
+    /** And it refuses to show them somebody else's. */
+    public function test_mcp_refuses_another_persons_data(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $me = $this->makeEmployee(Employee::ROLE_EMPLOYEE, 'me@example.de');
+        $other = $this->makeEmployeeWithVacation(30, validFrom: '2026-01-01', email: 'other@example.de');
+
+        foreach (['vacation-balance', 'overtime-balance'] as $tool) {
+            $response = $this->mcpCall($me, $tool, ['employee_id' => $other->id]);
+            $this->assertTrue($response->json('result.isError'), $tool);
+            $this->assertStringNotContainsString($other->name, $this->mcpText($response), $tool);
+        }
+
+        $response = $this->mcpCall($me, 'work-time-overview', [
+            'employee_id' => $other->id, 'from' => '2026-01-01', 'to' => '2026-01-31',
+        ]);
+        $this->assertTrue($response->json('result.isError'));
+    }
+
+    /** HR may ask about anyone. */
+    public function test_mcp_lets_hr_query_anyone(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $hr = $this->makeEmployee(Employee::ROLE_HR, 'hr@example.de');
+        $other = $this->makeEmployeeWithVacation(30, validFrom: '2026-01-01', email: 'staff@example.de');
+
+        $text = $this->mcpText($this->mcpCall($hr, 'vacation-balance', ['employee_id' => $other->id]));
+
+        $this->assertStringContainsString($other->name, $text);
+        $this->assertStringContainsString('Anspruch:            30 Tage', $text);
+    }
+
+    /** A staff list is itself information about other people. */
+    public function test_mcp_employee_list_is_for_hr_only(): void
+    {
+        $this->seed();
+        $worker = $this->makeEmployee(Employee::ROLE_EMPLOYEE, 'worker@example.de');
+        $hr = Employee::where('email', 'admin@example.de')->first();
+
+        $ownView = $this->mcpText($this->mcpCall($worker, 'employee-lookup', ['query' => 'max']));
+        $this->assertStringContainsString('Ihre Kennung', $ownView);
+        $this->assertStringNotContainsString('Max Mustermann', $ownView);
+
+        $hrView = $this->mcpText($this->mcpCall($hr, 'employee-lookup', ['query' => 'max']));
+        $this->assertStringContainsString('Max Mustermann', $hrView);
+    }
+
+    /** Absences fall back to one's own, whatever id is sent. */
+    public function test_mcp_absences_stay_personal_without_hr_rights(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $me = $this->makeEmployeeWithVacation(30, validFrom: '2026-01-01', email: 'abs-me@example.de');
+        $other = $this->makeEmployeeWithVacation(30, validFrom: '2026-01-01', email: 'abs-other@example.de');
+        $this->approveVacation($me, '2026-03-02', '2026-03-06');
+        $this->approveVacation($other, '2026-04-06', '2026-04-10');
+
+        $text = $this->mcpText($this->mcpCall($me, 'absence-overview'));
+
+        $this->assertStringContainsString('02.03.2026', $text);
+        $this->assertStringNotContainsString('06.04.2026', $text, 'fremde Abwesenheiten bleiben draußen');
+    }
+
+    /** The vacation answer must carry the legal caveat. */
     public function test_mcp_vacation_answer_separates_the_two_pots(): void
     {
         $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
-        Setting::put('mcp_token', 'mcp-test-token');
-        Setting::flushCache();
         $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_YEAR_END, 30, 'mcp@example.de');
 
-        $text = $this->mcpText($this->mcp(['method' => 'tools/call', 'params' => [
-            'name' => 'vacation-balance', 'arguments' => ['employee_id' => $employee->id],
-        ]]));
+        $text = $this->mcpText($this->mcpCall($employee, 'vacation-balance'));
 
         $this->assertStringContainsString('davon gesetzlich 20, Mehrurlaub 10', $text);
         $this->assertStringContainsString('zum 31.12.', $text);
@@ -1061,32 +1121,14 @@ class PanelSmokeTest extends TestCase
             'der Hinweis zum gesetzlichen Urlaub gehört in die Antwort');
     }
 
-    /** An unknown id is answered, not crashed on. */
-    public function test_mcp_reports_an_unknown_employee(): void
-    {
-        Setting::put('mcp_token', 'mcp-test-token');
-        Setting::flushCache();
-
-        $response = $this->mcp(['method' => 'tools/call', 'params' => [
-            'name' => 'overtime-balance', 'arguments' => ['employee_id' => 999999],
-        ]]);
-
-        $this->assertTrue($response->json('result.isError'));
-        $this->assertStringContainsString('nicht gefunden', $this->mcpText($response));
-    }
-
     /** A range beyond the cap is refused instead of building a giant answer. */
     public function test_mcp_refuses_an_oversized_range(): void
     {
-        $this->seed();
-        Setting::put('mcp_token', 'mcp-test-token');
-        Setting::flushCache();
-        $employee = Employee::where('email', 'max@example.de')->first();
+        $employee = $this->makeEmployee(Employee::ROLE_EMPLOYEE, 'range@example.de');
 
-        $response = $this->mcp(['method' => 'tools/call', 'params' => [
-            'name' => 'work-time-overview',
-            'arguments' => ['employee_id' => $employee->id, 'from' => '2026-01-01', 'to' => '2026-12-31'],
-        ]]);
+        $response = $this->mcpCall($employee, 'work-time-overview', [
+            'from' => '2026-01-01', 'to' => '2026-12-31',
+        ]);
 
         $this->assertTrue($response->json('result.isError'));
         $this->assertStringContainsString('62 Tage', $this->mcpText($response));

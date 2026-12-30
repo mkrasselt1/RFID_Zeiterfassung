@@ -129,35 +129,49 @@ Ein MCP-Server gibt einem KI-Assistenten **lesenden** Zugriff auf die
 Zeiterfassung — gebaut mit `laravel/mcp`, erreichbar unter
 `<server>/mcp/zeiterfassung`.
 
-Werkzeuge: `employee-lookup` (Kennung einer Person ermitteln),
-`work-time-overview` (Zeiten eines Zeitraums, max. 62 Tage),
-`overtime-balance` (Saldo samt Korrekturen), `vacation-balance`
-(Urlaubsstand, Übertrag, Verfallsregel, Belehrung) und `absence-overview`
-(Abwesenheiten, auch über alle Mitarbeiter).
+Werkzeuge: `employee-lookup`, `work-time-overview` (max. 62 Tage je Abfrage),
+`overtime-balance`, `vacation-balance` und `absence-overview`.
 
 **Nur lesend.** Stempelungen, Abwesenheiten und Saldo-Korrekturen werden hier
 nicht geändert — das geschieht im Panel oder über die Admin-API, wo jede
 Änderung protokolliert wird.
 
-**Einrichten:** *Einstellungen → KI-Schnittstelle (MCP)*, dort ein Token
-erzeugen. Solange keins gesetzt ist, antwortet die Route mit `503` und gibt
-nichts heraus: hinter ihr liegen Personaldaten, und die sollen nicht dadurch
-offen sein, dass es die Route gibt. Das Token geht als
-`Authorization: Bearer <token>` mit und ist wie ein Passwort zu behandeln — wer
-es hat, liest alle Arbeitszeiten und Abwesenheiten.
+### Anmeldung über OAuth
+
+Der Assistent schickt die Person durch den normalen Login des Panels (OAuth 2.1
+mit PKCE, über `laravel/passport`) und bekommt danach ein Zugriffstoken. Es gibt
+**kein gemeinsames Token** zum Eintragen: der Server weiß dadurch, *wer* fragt,
+und hält sich an dieselben Regeln wie die Oberfläche.
+
+| | sieht |
+|---|---|
+| Mitarbeiter, Vorgesetzte | nur die eigenen Zeiten, Urlaub, Abwesenheiten |
+| Personal, Administration | alle |
+
+Ohne `employee_id` gilt immer die angemeldete Person selbst — das ist der
+häufige Fall („wie viele Überstunden habe ich?"). Eine fremde Kennung wird
+abgelehnt, und zwar mit derselben Antwort wie eine unbekannte, damit sich über
+die Schnittstelle nicht herausfinden lässt, welche Kennungen vergeben sind. Die
+Mitarbeiterliste ist Personal und Administration vorbehalten; wer sie nicht
+einsehen darf, bekommt nur die eigene Kennung zurück.
+
+Im Client wird nur die Adresse eingetragen, den Rest handelt der Login aus:
 
 ```jsonc
-// Beispiel für einen MCP-Client
 {
   "mcpServers": {
     "zeiterfassung": {
       "type": "http",
-      "url": "https://<server>/mcp/zeiterfassung",
-      "headers": { "Authorization": "Bearer <token>" }
+      "url": "https://<server>/mcp/zeiterfassung"
     }
   }
 }
 ```
+
+Beim Deployment muss **einmalig** `php artisan passport:keys` laufen (die
+Schlüssel liegen unter `storage/` und gehören nicht ins Repository —
+`/storage/*.key` in der `.gitignore` fängt sie ab). Die Passport-Tabellen kommen
+über `php artisan migrate`.
 
 Die Serveranweisung sagt dem Assistenten ausdrücklich, dass der gesetzliche
 Mindesturlaub nicht allein durch Zeitablauf verfällt und eine Verfallsregel nur

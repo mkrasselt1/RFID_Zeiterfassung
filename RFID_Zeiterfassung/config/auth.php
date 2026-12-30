@@ -40,6 +40,14 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+
+        // Für die MCP-Schnittstelle: ein Zugriffstoken aus dem OAuth-Login
+        // statt einer Sitzung. Damit weiß der Server, *wer* fragt — und kann
+        // Beschäftigten nur ihre eigenen Daten zeigen.
+        'api' => [
+            'driver' => 'passport',
+            'provider' => 'users',
+        ],
     ],
 
     /*

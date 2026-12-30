@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
+use Laravel\Passport\HasApiTokens;
 
 /**
  * The central identity: logs into the panel and owns cards, contracts, the
@@ -17,6 +18,7 @@ use Illuminate\Notifications\Notifiable;
  */
 class Employee extends Authenticatable implements FilamentUser, HasName
 {
+    use HasApiTokens;
     use Notifiable;
 
     public const ROLE_EMPLOYEE = 'employee';

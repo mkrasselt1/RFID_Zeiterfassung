@@ -19,11 +19,13 @@ use Laravel\Mcp\Server\Tool;
 )]
 class OvertimeBalance extends Tool
 {
+    use ResolvesEmployeeAccess;
+
     public function handle(Request $request): Response
     {
-        $employee = Employee::find($request->get('employee_id'));
-        if ($employee === null) {
-            return Response::error('Mitarbeiter nicht gefunden. Kennung über employee_lookup ermitteln.');
+        [$employee, $denied] = $this->resolveEmployee($request->get('employee_id'));
+        if ($denied !== null) {
+            return $denied;
         }
 
         $asOf = $request->get('as_of') ? Carbon::parse($request->get('as_of')) : null;
@@ -61,8 +63,9 @@ class OvertimeBalance extends Tool
     {
         return [
             'employee_id' => $schema->integer()
-                ->description('Kennung des Mitarbeiters, siehe employee_lookup.')
-                ->required(),
+                ->description('Kennung des Mitarbeiters, siehe employee_lookup. Ohne Angabe '
+                    .'die angemeldete Person selbst. Fremde Mitarbeiter dürfen nur Personal '
+                    .'und Administration abfragen.'),
             'as_of' => $schema->string()
                 ->description('Stichtag im Format JJJJ-MM-TT. Ohne Angabe gilt der heutige Stand.'),
         ];
