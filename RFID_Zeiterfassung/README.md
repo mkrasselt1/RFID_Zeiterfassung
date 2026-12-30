@@ -123,6 +123,46 @@ their chip keeps stamping the way that survives a network outage.
 Every stamping made this way is marked `source = kiosk` and shows as
 *Namensliste* in the Zeiten-Log, so it stays visible that no card was involved.
 
+## KI-Schnittstelle (MCP)
+
+Ein MCP-Server gibt einem KI-Assistenten **lesenden** Zugriff auf die
+Zeiterfassung — gebaut mit `laravel/mcp`, erreichbar unter
+`<server>/mcp/zeiterfassung`.
+
+Werkzeuge: `employee-lookup` (Kennung einer Person ermitteln),
+`work-time-overview` (Zeiten eines Zeitraums, max. 62 Tage),
+`overtime-balance` (Saldo samt Korrekturen), `vacation-balance`
+(Urlaubsstand, Übertrag, Verfallsregel, Belehrung) und `absence-overview`
+(Abwesenheiten, auch über alle Mitarbeiter).
+
+**Nur lesend.** Stempelungen, Abwesenheiten und Saldo-Korrekturen werden hier
+nicht geändert — das geschieht im Panel oder über die Admin-API, wo jede
+Änderung protokolliert wird.
+
+**Einrichten:** *Einstellungen → KI-Schnittstelle (MCP)*, dort ein Token
+erzeugen. Solange keins gesetzt ist, antwortet die Route mit `503` und gibt
+nichts heraus: hinter ihr liegen Personaldaten, und die sollen nicht dadurch
+offen sein, dass es die Route gibt. Das Token geht als
+`Authorization: Bearer <token>` mit und ist wie ein Passwort zu behandeln — wer
+es hat, liest alle Arbeitszeiten und Abwesenheiten.
+
+```jsonc
+// Beispiel für einen MCP-Client
+{
+  "mcpServers": {
+    "zeiterfassung": {
+      "type": "http",
+      "url": "https://<server>/mcp/zeiterfassung",
+      "headers": { "Authorization": "Bearer <token>" }
+    }
+  }
+}
+```
+
+Die Serveranweisung sagt dem Assistenten ausdrücklich, dass der gesetzliche
+Mindesturlaub nicht allein durch Zeitablauf verfällt und eine Verfallsregel nur
+den Mehrurlaub betrifft — sonst zieht er aus der Regel den falschen Schluss.
+
 ## Employees, contracts, worktime & absences
 
 The app is employee-centric. **Employees log into the same panel**; what they see

@@ -54,6 +54,7 @@ class ManageSettings extends Page implements HasForms
             'overtime_format' => BalanceFormat::current(),
             'show_donation_link' => (bool) Setting::get('show_donation_link', true),
             'device_auth_mode' => \App\Models\Device::authMode(),
+            'mcp_token' => Setting::get('mcp_token', ''),
             'break_rules' => \App\Models\Contract::globalBreakRules(),
             'balance_tolerance_minutes' => \App\Models\Contract::globalBalanceTolerance(),
             'operator_name' => $operator['name'] ?? '',
@@ -104,6 +105,29 @@ class ManageSettings extends Page implements HasForms
                             ->helperText('Gilt für alle Saldo-Werte: Dashboard, Arbeitszeitkonto, '
                                 .'Monatsbericht, PDF und CSV-Export. Ist, Soll und Pause bleiben h:mm.'),
                     ])->columns(2),
+                Section::make('KI-Schnittstelle (MCP)')
+                    ->description('Erlaubt einem KI-Assistenten, Arbeitszeiten, Urlaub und '
+                        .'Abwesenheiten zu lesen — unter <server>/mcp/zeiterfassung. Nur lesend: '
+                        .'geändert wird hier nichts. Solange kein Token gesetzt ist, bleibt die '
+                        .'Schnittstelle zu; dahinter liegen Personaldaten.')
+                    ->schema([
+                        \Filament\Forms\Components\TextInput::make('mcp_token')
+                            ->label('Zugangstoken')
+                            ->password()
+                            ->revealable()
+                            ->autocomplete(false)
+                            ->helperText('Leer lassen = Schnittstelle abgeschaltet. Wie ein '
+                                .'Passwort behandeln: wer das Token hat, liest alle '
+                                .'Arbeitszeiten und Abwesenheiten.')
+                            ->suffixAction(
+                                \Filament\Forms\Components\Actions\Action::make('generate')
+                                    ->label('Erzeugen')
+                                    ->icon('heroicon-o-key')
+                                    ->action(fn (\Filament\Forms\Set $set) => $set(
+                                        'mcp_token', bin2hex(random_bytes(24))
+                                    )),
+                            ),
+                    ]),
                 Section::make('Anmeldung der Leser')
                     ->description('Wie ein Leser sein Token mitschickt. Im Header ist es '
                         .'besser aufgehoben: in der Adresszeile landet es anschließend in '
@@ -185,6 +209,7 @@ class ManageSettings extends Page implements HasForms
         Setting::put('overtime_format', $data['overtime_format'] ?? BalanceFormat::DEFAULT);
         Setting::put('show_donation_link', (bool) ($data['show_donation_link'] ?? true));
         Setting::put('device_auth_mode', $data['device_auth_mode'] ?? \App\Models\Device::AUTH_DEFAULT);
+        Setting::put('mcp_token', trim((string) ($data['mcp_token'] ?? '')));
         // Das Format ist pro Request gemerkt — sonst zeigt die Seite nach dem
         // Speichern noch die alte Schreibweise.
         BalanceFormat::forget();

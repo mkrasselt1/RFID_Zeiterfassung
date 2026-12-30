@@ -972,6 +972,126 @@ class PanelSmokeTest extends TestCase
         $this->assertNotNull($employee->vacationNoticeFor(2026)?->acknowledged_at);
     }
 
+    private function mcp(array $payload, ?string $token = 'mcp-test-token')
+    {
+        return $this->withHeaders(array_filter([
+            'Authorization' => $token ? "Bearer {$token}" : null,
+            'Accept' => 'application/json, text/event-stream',
+        ]))->postJson('/mcp/zeiterfassung', $payload + ['jsonrpc' => '2.0', 'id' => 1]);
+    }
+
+    private function mcpText($response): string
+    {
+        return (string) ($response->json('result.content.0.text') ?? '');
+    }
+
+    /**
+     * Behind this endpoint are personnel records. Without a token it must be
+     * shut, not open — a site that updates and knows nothing of MCP should not
+     * hand out its data because this software gained a feature.
+     */
+    public function test_mcp_is_closed_without_a_token(): void
+    {
+        Setting::put('mcp_token', '');
+        Setting::flushCache();
+
+        $this->mcp(['method' => 'tools/list'], token: null)->assertStatus(503);
+        $this->mcp(['method' => 'tools/list'])->assertStatus(503);
+    }
+
+    /** With a token set, only the right one gets in. */
+    public function test_mcp_requires_the_configured_token(): void
+    {
+        Setting::put('mcp_token', 'mcp-test-token');
+        Setting::flushCache();
+
+        $this->mcp(['method' => 'tools/list'], token: null)->assertStatus(401);
+        $this->mcp(['method' => 'tools/list'], token: 'falsch')->assertStatus(401);
+        $this->mcp(['method' => 'tools/list'])->assertStatus(200);
+    }
+
+    /** The tools are offered and carry German descriptions. */
+    public function test_mcp_lists_its_tools(): void
+    {
+        Setting::put('mcp_token', 'mcp-test-token');
+        Setting::flushCache();
+
+        $names = collect($this->mcp(['method' => 'tools/list'])->json('result.tools'))
+            ->pluck('name')->all();
+
+        $this->assertEqualsCanonicalizing([
+            'employee-lookup', 'work-time-overview', 'overtime-balance',
+            'vacation-balance', 'absence-overview',
+        ], $names);
+    }
+
+    /** Looking someone up returns the id the other tools need. */
+    public function test_mcp_employee_lookup_finds_a_person(): void
+    {
+        $this->seed();
+        Setting::put('mcp_token', 'mcp-test-token');
+        Setting::flushCache();
+
+        $text = $this->mcpText($this->mcp(['method' => 'tools/call', 'params' => [
+            'name' => 'employee-lookup', 'arguments' => ['query' => 'max'],
+        ]]));
+
+        $this->assertStringContainsString('Max Mustermann', $text);
+        $this->assertStringContainsString('max@example.de', $text);
+    }
+
+    /**
+     * The vacation answer must carry the legal caveat, otherwise an assistant
+     * reads the expiry rule and concludes that statutory days are gone.
+     */
+    public function test_mcp_vacation_answer_separates_the_two_pots(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        Setting::put('mcp_token', 'mcp-test-token');
+        Setting::flushCache();
+        $employee = $this->employeeWithExpiryRule(Contract::EXTRA_VACATION_YEAR_END, 30, 'mcp@example.de');
+
+        $text = $this->mcpText($this->mcp(['method' => 'tools/call', 'params' => [
+            'name' => 'vacation-balance', 'arguments' => ['employee_id' => $employee->id],
+        ]]));
+
+        $this->assertStringContainsString('davon gesetzlich 20, Mehrurlaub 10', $text);
+        $this->assertStringContainsString('zum 31.12.', $text);
+        $this->assertStringContainsString('§ 7 Abs. 3 BUrlG', $text,
+            'der Hinweis zum gesetzlichen Urlaub gehört in die Antwort');
+    }
+
+    /** An unknown id is answered, not crashed on. */
+    public function test_mcp_reports_an_unknown_employee(): void
+    {
+        Setting::put('mcp_token', 'mcp-test-token');
+        Setting::flushCache();
+
+        $response = $this->mcp(['method' => 'tools/call', 'params' => [
+            'name' => 'overtime-balance', 'arguments' => ['employee_id' => 999999],
+        ]]);
+
+        $this->assertTrue($response->json('result.isError'));
+        $this->assertStringContainsString('nicht gefunden', $this->mcpText($response));
+    }
+
+    /** A range beyond the cap is refused instead of building a giant answer. */
+    public function test_mcp_refuses_an_oversized_range(): void
+    {
+        $this->seed();
+        Setting::put('mcp_token', 'mcp-test-token');
+        Setting::flushCache();
+        $employee = Employee::where('email', 'max@example.de')->first();
+
+        $response = $this->mcp(['method' => 'tools/call', 'params' => [
+            'name' => 'work-time-overview',
+            'arguments' => ['employee_id' => $employee->id, 'from' => '2026-01-01', 'to' => '2026-12-31'],
+        ]]);
+
+        $this->assertTrue($response->json('result.isError'));
+        $this->assertStringContainsString('62 Tage', $this->mcpText($response));
+    }
+
     private function approveVacation(Employee $employee, string $start, string $end, bool $halfDay = false): void
     {
         $employee->absences()->create([
