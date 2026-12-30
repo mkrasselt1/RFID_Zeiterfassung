@@ -111,12 +111,40 @@ php /var/www/vhosts/arbeitszeit.kaffeeteam.de/httpdocs/RFID_Zeiterfassung/artisa
 
 (Treibt den nächtlichen `worktime:recalc` und den jährlichen `holidays:sync`.)
 
+## OAuth-Schlüssel für die KI-Schnittstelle
+
+Die MCP-Schnittstelle meldet Assistenten über OAuth an. Dafür braucht Passport
+ein Schlüsselpaar, das **einmalig je Installation** erzeugt wird:
+
+```bash
+php artisan passport:keys
+```
+
+Es landet als `storage/oauth-private.key` und `storage/oauth-public.key` und
+gehört nicht ins Repository — `/storage/*.key` in der `.gitignore` hält es
+draußen. Der Webserver muss beide Dateien lesen können (600 oder 640, Eigentümer
+der Webserver-Benutzer).
+
+> **Fehlen sie, scheitert der Login mit `LogicException: Invalid key supplied`**
+> aus `league/oauth2-server` — eine Meldung, die nicht verrät, was fehlt. Unter
+> *Einstellungen → KI-Schnittstelle* steht deshalb, ob die Schlüssel vorliegen.
+> Dort zuerst nachsehen, bevor man den Fehler sucht.
+
+Die Schlüssel überstehen ein Deployment, solange `storage/` nicht mitgelöscht
+oder neu angelegt wird. Wird die Installation umgezogen, nimmt man sie mit —
+neu erzeugte machen alle bereits erteilten Zugriffstoken ungültig, und die
+Assistenten müssen sich erneut anmelden.
+
 ## Schema-Update ohne SSH
 
 Wo `php artisan migrate --force` nicht läuft, liegt das passende SQL unter
 `database/manual/` — eine Datei je Stand, erzeugt aus den Migrationen, samt der
 Einträge für die `migrations`-Tabelle. Vorher sichern; MySQL rollt DDL nicht
 zurück.
+
+`passport:keys` lässt sich dagegen nicht durch SQL ersetzen. Wo kein SSH
+vorhanden ist, hilft die Plesk-Oberfläche: *PHP-Composer & npm → Skripte*
+führt einzelne artisan-Befehle aus.
 
 ## Bei jedem weiteren Deploy
 

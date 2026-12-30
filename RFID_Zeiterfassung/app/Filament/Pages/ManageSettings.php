@@ -115,6 +115,14 @@ class ManageSettings extends Page implements HasForms
                         \Filament\Forms\Components\Placeholder::make('mcp_url')
                             ->label('Adresse für den Assistenten')
                             ->content(fn () => url('/mcp/zeiterfassung')),
+                        // Ohne die Schlüssel scheitert der Login mit einem
+                        // nackten "Invalid key supplied" aus einer fremden
+                        // Bibliothek — das hier sagt vorher, was fehlt.
+                        \Filament\Forms\Components\Placeholder::make('mcp_keys')
+                            ->label('Zustand')
+                            ->content(fn () => new \Illuminate\Support\HtmlString(
+                                static::oauthKeyStatus()
+                            )),
                     ]),
                 Section::make('Anmeldung der Leser')
                     ->description('Wie ein Leser sein Token mitschickt. Im Header ist es '
@@ -176,6 +184,35 @@ class ManageSettings extends Page implements HasForms
                     ])->columns(2),
             ])
             ->statePath('data');
+    }
+
+    /**
+     * Sind die OAuth-Schlüssel vorhanden und lesbar?
+     *
+     * Sie entstehen einmalig mit `php artisan passport:keys` und liegen unter
+     * `storage/`. Fehlen sie, antwortet der Login mit einem Serverfehler aus
+     * der OAuth-Bibliothek, der nicht verrät, was zu tun ist.
+     */
+    protected static function oauthKeyStatus(): string
+    {
+        $missing = [];
+        foreach (['oauth-private.key', 'oauth-public.key'] as $file) {
+            $path = \Laravel\Passport\Passport::keyPath($file);
+            if (! is_file($path) || ! is_readable($path)) {
+                $missing[] = $file;
+            }
+        }
+
+        if ($missing === []) {
+            return '<span style="color:#0ca30c;font-weight:600;">Einsatzbereit.</span> '
+                .'Die OAuth-Schlüssel liegen vor; Assistenten können sich anmelden.';
+        }
+
+        return '<span style="color:#d03b3b;font-weight:600;">Anmeldung nicht möglich.</span> '
+            .'Es fehlt: '.e(implode(', ', $missing)).'. '
+            .'Einmalig <code>php artisan passport:keys</code> ausführen — danach muss der '
+            .'Webserver die Dateien unter <code>storage/</code> lesen können. '
+            .'Ohne sie scheitert der Login mit „Invalid key supplied".';
     }
 
     public function save(): void

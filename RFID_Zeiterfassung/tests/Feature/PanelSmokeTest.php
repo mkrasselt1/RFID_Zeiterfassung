@@ -997,6 +997,46 @@ class PanelSmokeTest extends TestCase
         ], as: $as);
     }
 
+    /**
+     * Without the OAuth keys the login dies with a bare "Invalid key supplied"
+     * from a third-party library. The settings page has to say so beforehand.
+     */
+    public function test_settings_report_missing_oauth_keys(): void
+    {
+        $admin = $this->makeEmployee(Employee::ROLE_ADMIN, 'keys@example.de');
+        $private = \Laravel\Passport\Passport::keyPath('oauth-private.key');
+        $backup = is_file($private) ? file_get_contents($private) : null;
+
+        try {
+            if ($backup !== null) {
+                unlink($private);
+            }
+
+            $this->actingAs($admin)->get('/admin/manage-settings')
+                ->assertSuccessful()
+                ->assertSee('Anmeldung nicht möglich', escape: false)
+                ->assertSee('passport:keys', escape: false);
+        } finally {
+            if ($backup !== null) {
+                file_put_contents($private, $backup);
+                chmod($private, 0600);
+            }
+        }
+    }
+
+    /** With the keys in place it says so instead. */
+    public function test_settings_report_working_oauth_keys(): void
+    {
+        $admin = $this->makeEmployee(Employee::ROLE_ADMIN, 'keys-ok@example.de');
+
+        $this->assertFileExists(\Laravel\Passport\Passport::keyPath('oauth-private.key'),
+            'ohne Schlüssel sagt dieser Test nichts aus');
+
+        $this->actingAs($admin)->get('/admin/manage-settings')
+            ->assertSuccessful()
+            ->assertSee('Einsatzbereit', escape: false);
+    }
+
     /** Behind this endpoint are personnel records: no login, no answer. */
     public function test_mcp_requires_a_login(): void
     {
