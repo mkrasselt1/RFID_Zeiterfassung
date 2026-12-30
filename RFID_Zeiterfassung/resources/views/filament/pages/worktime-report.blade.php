@@ -22,10 +22,13 @@
             $stand = ' · Stand '.$r['as_of']->format('d.m.');
             // Urlaub als "Rest von Anspruch"; ohne gepflegten Anspruch gibt es
             // keinen Rest zu zeigen, nur den Verbrauch.
+            // Der Übertrag aus dem Vorjahr gehört in den Nenner, sonst stimmt
+            // der Nachweis nicht: zur Verfügung steht Anspruch plus Übertrag.
+            $urlaubVerfuegbar = $r['vacation_entitlement'] + $r['vacation_carryover'];
             $urlaub = $r['vacation_entitlement'] === null
                 ? ['label' => 'Urlaub genommen'.$stand, 'value' => Absence::formatDays($r['vacation_taken']).' T']
-                : ['label' => 'Resturlaub'.$stand, 'value' => Absence::formatDays($r['vacation_left'])
-                    .' von '.Absence::formatDays($r['vacation_entitlement']).' T'];
+                : ['label' => 'Resturlaub'.$stand, 'value' => Absence::formatDays($urlaubVerfuegbar - $r['vacation_taken'])
+                    .' von '.Absence::formatDays($urlaubVerfuegbar).' T'];
             $absences = collect($r['absence_days'])
                 ->map(fn ($days, $type) => (Absence::TYPES[$type] ?? $type).': '.Absence::formatDays($days))
                 ->implode(' · ');
@@ -39,6 +42,11 @@
                 ['label' => 'Saldo '.$r['period']->year.$stand] + $saldo($r['year_balance']),
                 ['label' => 'Saldo gesamt'.$stand] + $saldo($r['total_balance']),
                 $urlaub,
+                // Eigene Kachel, wie beim Überstundensaldo auch: was übergeht,
+                // soll als eigene Zahl dastehen und nicht nur im Nenner stecken.
+                ['label' => 'Urlaub aus Vorjahr',
+                    'value' => Absence::formatDays($r['vacation_carryover']).' T',
+                    'color' => $r['vacation_carryover'] < 0 ? '#d03b3b' : ''],
                 ['label' => 'Sonderurlaub '.$r['period']->year.$stand,
                     'value' => Absence::formatDays($r['special_taken']).' T'],
                 ['label' => 'Abwesenheit', 'value' => $absences ?: '–', 'small' => true],

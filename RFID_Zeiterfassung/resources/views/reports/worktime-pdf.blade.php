@@ -45,7 +45,7 @@
             @if($r['vacation_entitlement'] === null)
                 <td><div class="label">Urlaub genommen{{ $stand }}</div><div class="val">{{ Absence::formatDays($r['vacation_taken']) }} T</div></td>
             @else
-                <td><div class="label">Resturlaub{{ $stand }}</div><div class="val">{{ Absence::formatDays($r['vacation_left']) }} von {{ Absence::formatDays($r['vacation_entitlement']) }} T</div></td>
+                <td><div class="label">Resturlaub{{ $stand }}</div><div class="val">{{ Absence::formatDays($r['vacation_left'] + $r['vacation_carryover']) }} von {{ Absence::formatDays($r['vacation_entitlement'] + $r['vacation_carryover']) }} T</div></td>
             @endif
         </tr>
         <tr>
@@ -53,6 +53,9 @@
             <td><div class="label">Saldo {{ $r['period']->year }}{{ $stand }}</div><div class="val {{ $r['year_balance'] < 0 ? 'neg' : ($r['year_balance'] > 0 ? 'pos' : '') }}">{{ R::saldo($r['year_balance']) }}</div></td>
             <td><div class="label">Saldo gesamt{{ $stand }}</div><div class="val {{ $r['total_balance'] < 0 ? 'neg' : ($r['total_balance'] > 0 ? 'pos' : '') }}">{{ R::saldo($r['total_balance']) }}</div></td>
             <td><div class="label">Sonderurlaub {{ $r['period']->year }}{{ $stand }}</div><div class="val">{{ Absence::formatDays($r['special_taken']) }} T</div></td>
+        </tr>
+        <tr>
+            <td><div class="label">Urlaub aus Vorjahr</div><div class="val {{ $r['vacation_carryover'] < 0 ? 'neg' : '' }}">{{ Absence::formatDays($r['vacation_carryover']) }} T</div></td>
         </tr>
     </table>
 

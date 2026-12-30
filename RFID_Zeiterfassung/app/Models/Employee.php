@@ -191,12 +191,85 @@ class Employee extends Authenticatable implements FilamentUser, HasName
             ->sum(fn (Absence $a) => $a->setRelation('employee', $this)->dayCount($from, $to));
     }
 
-    /** Remaining vacation days, or null when no entitlement is on file. */
+    /** Remaining vacation days of that year alone, without any carry-over. */
     public function vacationBalance(int $year, ?Carbon $until = null): ?float
     {
         $entitlement = $this->vacationEntitlement($year);
 
         return $entitlement === null ? null : $entitlement - $this->vacationTaken($year, $until);
+    }
+
+    /**
+     * Unused vacation days carried into `$year` from the years before it.
+     *
+     * Bis hierhin fielen sie lautlos weg: am 1. Januar stand wieder der volle
+     * Jahresanspruch, und was im Vorjahr offen blieb, war nirgends vermerkt.
+     *
+     * **Hier wird noch nichts verfallen gelassen.** Ob und wann Resturlaub
+     * verfällt, hängt nach der Rechtsprechung zu § 7 Abs. 3 BUrlG nicht an
+     * einem Datum, sondern daran, ob der Betrieb aufgefordert und über den
+     * drohenden Verfall belehrt hat. Ein Verfall nach Kalender wäre also
+     * falsch — er würde Ansprüche löschen, die noch bestehen. Diese Zahl zeigt
+     * deshalb den rohen Übertrag; eine Verfallsregel kommt getrennt und
+     * ausdrücklich.
+     *
+     * Gerechnet wird ab dem Jahr, in dem die Zeiterfassung scharf geschaltet
+     * wurde (Einstellung „Zeiterfassung aktiv ab"), sonst ab dem ersten
+     * Vertrag. Ohne diese Untergrenze liefe die Rechnung in Altjahre, in denen
+     * zwar ein Anspruch bestand, aber kein genommener Urlaub erfasst ist — und
+     * jedes dieser Jahre schlüge mit dem vollen Anspruch zu Buche.
+     */
+    public function vacationCarryover(int $year): float
+    {
+        $firstYear = $this->vacationFirstYear();
+        if ($firstYear === null || $firstYear >= $year) {
+            return 0.0;
+        }
+
+        $carry = 0.0;
+        for ($y = $firstYear; $y < $year; $y++) {
+            $entitlement = $this->vacationEntitlement($y);
+            if ($entitlement === null) {
+                // Kein gepflegter Anspruch: das Jahr trägt nichts bei. Hier
+                // `0 - genommen` zu rechnen, zöge einen Minusübertrag auf, nur
+                // weil ein alter Vertrag unvollständig ist.
+                continue;
+            }
+            $carry += $entitlement - $this->vacationTaken($y);
+        }
+
+        return $carry;
+    }
+
+    /**
+     * Vacation still available in `$year`: carry-over plus this year's balance.
+     * Null when no entitlement is on file for the year.
+     */
+    public function vacationAvailable(int $year, ?Carbon $until = null): ?float
+    {
+        $balance = $this->vacationBalance($year, $until);
+
+        return $balance === null ? null : $balance + $this->vacationCarryover($year);
+    }
+
+    /**
+     * Das erste Jahr, das in den Übertrag eingeht — Go-Live, sonst der erste
+     * Vertrag, je nachdem was später liegt.
+     */
+    private function vacationFirstYear(): ?int
+    {
+        $firstContract = $this->contracts()->orderBy('valid_from')->value('valid_from');
+        if ($firstContract === null) {
+            return null;
+        }
+
+        $year = (int) substr((string) $firstContract, 0, 4);
+
+        if ($start = Setting::get('tracking_start')) {
+            $year = max($year, (int) substr((string) $start, 0, 4));
+        }
+
+        return $year;
     }
 
     /** Approved special-leave days taken in a year (does not draw from vacation). */

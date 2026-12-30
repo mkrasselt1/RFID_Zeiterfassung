@@ -644,6 +644,100 @@ class PanelSmokeTest extends TestCase
         return $employee;
     }
 
+    /**
+     * Unused days from last year used to vanish on January 1st: the dashboard
+     * showed the full entitlement again and nothing recorded what was left.
+     */
+    public function test_unused_vacation_carries_into_the_next_year(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->makeEmployeeWithVacation(30, validFrom: '2025-01-01');
+
+        // 2025: fünf Arbeitstage genommen, 25 bleiben offen.
+        $this->approveVacation($employee, '2025-03-03', '2025-03-07');
+
+        $this->assertSame(25.0, $employee->vacationCarryover(2026));
+        $this->assertSame(30.0, $employee->vacationBalance(2026), 'das Jahr selbst bleibt unberührt');
+        $this->assertSame(55.0, $employee->vacationAvailable(2026), 'Anspruch plus Übertrag');
+    }
+
+    /** Two years without vacation stack up — nothing expires on its own yet. */
+    public function test_carryover_accumulates_over_several_years(): void
+    {
+        $this->travelTo(Carbon::parse('2027-06-01 12:00:00'));
+        $employee = $this->makeEmployeeWithVacation(30, validFrom: '2025-01-01');
+
+        $this->approveVacation($employee, '2025-03-03', '2025-03-07');   // 5 Tage
+        $this->approveVacation($employee, '2026-03-02', '2026-03-13');   // 10 Tage
+
+        $this->assertSame(45.0, $employee->vacationCarryover(2027), '25 aus 2025 plus 20 aus 2026');
+    }
+
+    /** Taking more than the entitlement leaves a negative carry-over. */
+    public function test_overdrawn_vacation_carries_as_a_minus(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->makeEmployeeWithVacation(5, validFrom: '2025-01-01');
+
+        // Zehn Arbeitstage bei fünf Tagen Anspruch.
+        $this->approveVacation($employee, '2025-03-03', '2025-03-14');
+
+        $this->assertSame(-5.0, $employee->vacationCarryover(2026));
+        $this->assertSame(0.0, $employee->vacationAvailable(2026), '5 Anspruch minus 5 Vorgriff');
+    }
+
+    /**
+     * The calculation must not reach into years that predate the contract or
+     * the go-live date — there the entitlement exists on paper while no taken
+     * vacation was ever recorded, so each such year would add a full year of
+     * days out of nowhere.
+     */
+    public function test_carryover_starts_at_the_contract_and_the_go_live_date(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->makeEmployeeWithVacation(30, validFrom: '2024-01-01');
+
+        // Ohne Grenze wären das 2024 + 2025 = 60 Tage.
+        $this->assertSame(60.0, $employee->vacationCarryover(2026));
+
+        Setting::put('tracking_start', '2025-07-01');
+        Setting::flushCache();
+        $this->assertSame(30.0, $employee->fresh()->vacationCarryover(2026), 'nur noch ab 2025');
+    }
+
+    /** A year without a maintained entitlement contributes nothing, not a minus. */
+    public function test_year_without_entitlement_is_skipped_in_the_carryover(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-01 12:00:00'));
+        $employee = $this->makeEmployeeWithVacation(null, validFrom: '2025-01-01');
+        $this->approveVacation($employee, '2025-03-03', '2025-03-07');
+
+        $this->assertSame(0.0, $employee->vacationCarryover(2026),
+            'ohne gepflegten Anspruch kein Minusübertrag');
+    }
+
+    /** No contract at all, no carry-over. */
+    public function test_employee_without_a_contract_has_no_carryover(): void
+    {
+        $employee = $this->makeEmployee();
+
+        $this->assertSame(0.0, $employee->vacationCarryover(2026));
+        $this->assertNull($employee->vacationAvailable(2026));
+    }
+
+    /** The monthly report hands the carry-over on so the Nachweis can show it. */
+    public function test_report_reports_the_carryover(): void
+    {
+        $this->travelTo(Carbon::parse('2026-06-15 12:00:00'));
+        $employee = $this->makeEmployeeWithVacation(30, validFrom: '2025-01-01');
+        $this->approveVacation($employee, '2025-03-03', '2025-03-07');
+
+        $report = app(WorktimeReport::class)->forMonth($employee, 2026, 6);
+
+        $this->assertSame(25.0, $report['vacation_carryover']);
+        $this->assertSame(30.0, $report['vacation_entitlement']);
+    }
+
     private function approveVacation(Employee $employee, string $start, string $end, bool $halfDay = false): void
     {
         $employee->absences()->create([

@@ -154,6 +154,9 @@ class WorktimeReport
             'total_balance' => $carryover + $yearBalance,
             'as_of' => $asOf,
             'vacation_entitlement' => $employee->vacationEntitlement($year),
+            // Was aus den Vorjahren offen übergeht. Noch ohne Verfall — der
+            // hängt nicht am Kalender, sondern an der Mitwirkung des Betriebs.
+            'vacation_carryover' => $employee->vacationCarryover($year),
             'vacation_taken' => $employee->vacationTaken($year, $asOf),
             'vacation_left' => $employee->vacationBalance($year, $asOf),
             'special_taken' => $employee->specialLeaveTaken($year, $asOf),

@@ -48,9 +48,21 @@ class MyStatsWidget extends StatsOverviewWidget
                 ->color('warning');
         }
 
-        return Stat::make('Resturlaub '.$year, Absence::formatDays($entitlement - $taken)
-            .' von '.Absence::formatDays($entitlement).' Tagen')
-            ->description(Absence::formatDays($taken).' Tage genommen');
+        // Der Übertrag aus dem Vorjahr gehört in den Nenner: sonst zeigte die
+        // Kachel "25 von 30", obwohl 33 zur Verfügung stehen.
+        $carry = $employee->vacationCarryover($year);
+        $available = $entitlement + $carry;
+
+        $description = Absence::formatDays($taken).' Tage genommen';
+        if (abs($carry) >= 0.01) {
+            $description .= $carry > 0
+                ? ' · '.Absence::formatDays($carry).' aus Vorjahr'
+                : ' · '.Absence::formatDays(abs($carry)).' im Vorjahr vorgegriffen';
+        }
+
+        return Stat::make('Resturlaub '.$year, Absence::formatDays($available - $taken)
+            .' von '.Absence::formatDays($available).' Tagen')
+            ->description($description);
     }
 
     protected function getStats(): array
