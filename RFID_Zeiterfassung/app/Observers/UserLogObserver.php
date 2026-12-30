@@ -14,8 +14,16 @@ use Illuminate\Support\Facades\Auth;
  */
 class UserLogObserver
 {
-    /** Felder, deren Änderung zählt; der Rest ist Gerätetechnik. */
-    private const TRACKED = ['employee_id', 'card_uid', 'checkindate', 'timein', 'timeout', 'card_out', 'source'];
+    /**
+     * Felder, deren Änderung zählt; der Rest ist Gerätetechnik.
+     *
+     * `calendarEventId` steht bewusst dabei, seit der Kalender-Abgleich daran
+     * rührt: dort wird ein toter Verweis gelöst oder eine geratene Zuordnung
+     * festgeschrieben, und beides ist ein Eingriff in die Stempelung. Das
+     * normale Stempeln setzt das Feld zwar auch, meldet dabei aber niemanden an
+     * — es bleibt also weiterhin draußen.
+     */
+    private const TRACKED = ['employee_id', 'card_uid', 'checkindate', 'timein', 'timeout', 'card_out', 'source', 'calendarEventId'];
 
     public function created(UserLog $log): void
     {
@@ -57,7 +65,11 @@ class UserLogObserver
             'before' => $before,
             'after' => $after,
             'changed_by' => Auth::id(),
-            'channel' => request()->is('api/*') ? UserLogChange::CHANNEL_API : UserLogChange::CHANNEL_PANEL,
+            // Wer den Grund kennt, legt ihn vorher hin (UserLogChange::because).
+            // Ohne Zettel bleibt es beim Kanal, der sich aus der Anfrage ergibt.
+            'channel' => UserLogChange::currentChannel()
+                ?? (request()->is('api/*') ? UserLogChange::CHANNEL_API : UserLogChange::CHANNEL_PANEL),
+            'reason' => UserLogChange::currentReason(),
         ]);
     }
 }

@@ -42,7 +42,8 @@ class UserLogChangeResource extends Resource
                 Tables\Columns\TextColumn::make('created_at')->label('Wann')->dateTime('d.m.Y H:i')->sortable(),
                 Tables\Columns\TextColumn::make('author.name')->label('Wer')->placeholder('—'),
                 Tables\Columns\TextColumn::make('channel')->label('Über')->badge()
-                    ->formatStateUsing(fn (string $state) => $state === UserLogChange::CHANNEL_API ? 'API' : 'Panel'),
+                    ->formatStateUsing(fn (string $state) => UserLogChange::CHANNELS[$state] ?? $state)
+                    ->color(fn (string $state) => $state === UserLogChange::CHANNEL_CALENDAR ? 'warning' : 'gray'),
                 Tables\Columns\TextColumn::make('action')->label('Aktion')->badge()
                     ->formatStateUsing(fn (string $state) => UserLogChange::ACTIONS[$state] ?? $state)
                     ->color(fn (string $state) => match ($state) {
@@ -56,6 +57,10 @@ class UserLogChangeResource extends Resource
                     ->state(fn (UserLogChange $record) => static::describe($record->before)),
                 Tables\Columns\TextColumn::make('after')->label('Nachher')
                     ->state(fn (UserLogChange $record) => static::describe($record->after)),
+                // Warum, nicht nur was: eine aus dem Kalender übernommene Zeit
+                // sieht sonst aus wie eine beliebige Korrektur von Hand.
+                Tables\Columns\TextColumn::make('reason')->label('Grund')
+                    ->placeholder('—')->wrap()->toggleable(),
             ])
             ->filters([
                 Tables\Filters\SelectFilter::make('employee_id')->label('Mitarbeiter')
@@ -63,7 +68,7 @@ class UserLogChangeResource extends Resource
                     ->searchable(),
                 Tables\Filters\SelectFilter::make('action')->label('Aktion')->options(UserLogChange::ACTIONS),
                 Tables\Filters\SelectFilter::make('channel')->label('Über')
-                    ->options([UserLogChange::CHANNEL_PANEL => 'Panel', UserLogChange::CHANNEL_API => 'API']),
+                    ->options(UserLogChange::CHANNELS),
             ]);
     }
 

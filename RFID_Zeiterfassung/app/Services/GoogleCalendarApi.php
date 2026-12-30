@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\Setting;
+use App\Services\CalendarSync\CalendarSyncTokenExpired;
 use Exception;
 
 /**
@@ -212,6 +213,125 @@ class GoogleCalendarApi
         }
 
         return $data['items'];
+    }
+
+    /**
+     * Termine eines Kalenders lesen — die Gegenrichtung, die bisher fehlte.
+     *
+     * Bis hierhin war die Anbindung eine Einbahnstraße: anlegen, verlängern,
+     * löschen. Was im Kalender selbst geschah, kam nie zurück. Ohne Lesen gibt
+     * es keinen Abgleich, nur Hoffnung.
+     *
+     * Zwei Betriebsarten, beide von Google vorgesehen:
+     *
+     * - Zeitfenster (`timeMin`/`timeMax`): der volle Stand eines Zeitraums.
+     *   Das ist, was eine Gegenüberstellung braucht — sie will den ganzen
+     *   Zeitraum sehen, nicht nur das zuletzt Bewegte.
+     * - Fortschreibung (`syncToken`): nur was sich seit dem letzten Lauf
+     *   geändert hat. Billig, aber unvollständig; Google beantwortet einen
+     *   abgelaufenen Token mit 410, dann muss das Fenster neu gelesen werden.
+     *
+     * `updatedMin` liegt dazwischen: Zeitfenster, aber nur dessen seit einem
+     * Stichtag geänderte Termine.
+     *
+     * `showDeleted` holt abgesagte Termine mit (`status = cancelled`). Ohne das
+     * wäre ein gelöschter Termin von einem verschobenen nicht zu unterscheiden
+     * — beide fehlten schlicht.
+     *
+     * `singleEvents` löst Serien in ihre Einzeltermine auf, denn verglichen
+     * wird mit einzelnen Stempelungen, nicht mit einer Regel.
+     *
+     * Die Antwort wird roh durchgereicht (`items`, `nextPageToken`,
+     * `nextSyncToken`); das Blättern erledigt der Aufrufer, damit er sein
+     * Zeitbudget im Griff behält.
+     */
+    public function ListCalendarEvents(
+        string $calendarId,
+        ?string $timeMin = null,
+        ?string $timeMax = null,
+        ?string $updatedMin = null,
+        ?string $pageToken = null,
+        ?string $syncToken = null,
+        bool $showDeleted = true,
+        int $maxResults = 250,
+    ): array {
+        $this->refreshAccessToken();
+
+        $query = array_filter([
+            'maxResults' => $maxResults,
+            'showDeleted' => $showDeleted ? 'true' : 'false',
+            'pageToken' => $pageToken,
+        ], fn ($value) => $value !== null);
+
+        if ($syncToken !== null && $syncToken !== '') {
+            // Google verbietet die Kombination: ein Sync-Token trägt das Fenster
+            // des Laufs, aus dem es stammt, schon in sich.
+            $query['syncToken'] = $syncToken;
+        } else {
+            $query['singleEvents'] = 'true';
+            $query['orderBy'] = 'startTime';
+            $query += array_filter([
+                'timeMin' => $timeMin,
+                'timeMax' => $timeMax,
+                'updatedMin' => $updatedMin,
+            ], fn ($value) => $value !== null);
+        }
+
+        $http_code = 0;
+        $data = $this->curl(
+            'https://www.googleapis.com/calendar/v3/calendars/' . rawurlencode($calendarId) . '/events?'
+                . http_build_query($query),
+            '',
+            $http_code,
+        );
+
+        // 410 heißt: der Sync-Token ist zu alt. Kein Fehler im Aufruf, sondern
+        // die Aufforderung, das Fenster wieder voll zu lesen.
+        if ($http_code === 410) {
+            throw new CalendarSyncTokenExpired('Sync-Token abgelaufen — Zeitraum neu lesen');
+        }
+        if ($http_code != 200) {
+            throw new Exception('Error : Failed to list events: ' . var_export($data, true));
+        }
+
+        return [
+            'items' => $data['items'] ?? [],
+            'nextPageToken' => $data['nextPageToken'] ?? null,
+            'nextSyncToken' => $data['nextSyncToken'] ?? null,
+        ];
+    }
+
+    /**
+     * Einen einzelnen Termin holen — für Verweise, die ins Leere zeigen.
+     *
+     * Steht in einer Stempelung eine `calendarEventId`, die im gelesenen
+     * Zeitfenster nicht auftaucht, sind zwei Dinge möglich: der Termin wurde
+     * gelöscht, oder er wurde aus dem Fenster heraus verschoben. Ein Listen-
+     * Aufruf kann das nicht unterscheiden, ein gezielter Abruf schon.
+     *
+     * `null` heißt „gibt es nicht mehr" (404); ein abgesagter Termin kommt mit
+     * `status = cancelled` zurück.
+     */
+    public function GetCalendarEvent(string $calendarId, string $eventId): ?array
+    {
+        $this->refreshAccessToken();
+
+        $http_code = 0;
+        $data = $this->curl(
+            'https://www.googleapis.com/calendar/v3/calendars/' . rawurlencode($calendarId)
+                . '/events/' . rawurlencode($eventId),
+            '',
+            $http_code,
+        );
+
+        if ($http_code === 404 || $http_code === 410) {
+            return null;
+        }
+        if ($http_code != 200) {
+            throw new Exception('Error : Failed to get event: ' . var_export($data, true));
+        }
+
+        return is_array($data) ? $data : null;
     }
 
     public function CreateCalendarEvent($calendarId, $summary, $allDay, $recurrence, $recurrenceEnd, $eventTime, $eventTimezone): ?string

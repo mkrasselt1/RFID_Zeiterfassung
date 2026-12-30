@@ -275,6 +275,8 @@ matches how you want the Nachweis to read.
 - **Zeiten-Log** — attendance records with date/department/user filters,
   timezone-converted times, worked-duration column and CSV export.
 - **Ein-/Auschecken** — web check-in/out for the logged-in admin's own card.
+- **Kalender-Abgleich** — zweiseitige Gegenüberstellung von Stempelungen und
+  Google-Terminen mit Richtungsauswahl je Zeile; siehe *Kalender-Abgleich* unten.
 - **Einstellungen** — operator info, timezone, Google OAuth client + connect,
   and admin profile/password.
 
@@ -292,3 +294,98 @@ OAuth config lives in the `settings` table (no more on-disk `config.php`).
 Enter the client ID/secret under *Einstellungen*, set the redirect URL to
 `<app-url>/google/callback`, then click **Mit Google verbinden**. Check-in/out
 creates and updates "Arbeitszeit" events on the cardholder's selected calendar.
+
+### Kalender-Abgleich (*Zeiterfassung → Kalender-Abgleich*)
+
+Die Anbindung oben ist eine Einbahnstraße: beim Einstempeln entsteht ein Termin,
+beim Ausstempeln wird er verlängert, die Termin-ID landet in
+`users_logs.calendarEventId`. Wird der Termin danach **im Kalender** verschoben,
+verlängert oder gelöscht, erfährt die Zeiterfassung davon nichts — und eine
+nachträglich korrigierte Stempelzeit bleibt im Kalender unsichtbar. Beide Seiten
+driften auseinander, ohne dass es auffällt.
+
+Der Abgleich stellt beide Stände nebeneinander, wie man es von FreeFileSync
+kennt: links die Zeiterfassung, rechts der Google Kalender, dazwischen die
+erkannte Abweichung und eine Richtung je Zeile — **nach links übernehmen**,
+**nach rechts übernehmen** oder **nichts tun**. Nichts wird automatisch
+geschrieben; erst *Ausgewähltes übernehmen* führt die gewählten Zeilen aus.
+Die Seite ist Personal und Administration vorbehalten.
+
+#### Wie eine Abweichung erkannt wird
+
+1. **Anker** — `users_logs.calendarEventId` ist die Verbindung, die diese
+   Software beim Einstempeln selbst geschrieben hat. Wo sie steht, ist die
+   Zuordnung sicher.
+2. **Vermutung** — was übrig bleibt, wird über gleichen Tag und überschneidende
+   Zeiten gepaart, wobei ein Termin mit „Arbeitszeit" im Betreff jedem fremden
+   vorgeht. Solche Zeilen sind als **unsicher** gekennzeichnet und werden nie
+   vorbelegt: eine Besprechung sieht aus wie die Arbeitszeit, in der sie liegt.
+
+Verglichen wird auf die Minute (Toleranz: 1 Minute, über die Einstellung
+`calendar_sync_tolerance_minutes` änderbar). Stempelzeiten stehen als Ortszeit in
+der Datenbank, Google antwortet mit Zeitzonen-Versatz — umgerechnet wird in die
+unter *Einstellungen* gewählte Zeitzone.
+
+#### Was die Richtungen bedeuten
+
+| Fall | ← nach links | nach rechts → |
+|---|---|---|
+| Zeiten weichen ab | Stempelzeit auf den Termin setzen | Termin auf die Stempelzeit setzen |
+| Stempelung ohne Termin | *nicht angeboten* | Termin anlegen |
+| Termin im Kalender gelöscht | toten Verweis lösen (Zeiten bleiben) | Termin neu anlegen |
+| Arbeitszeit-Termin ohne Stempelung | Stempelung anlegen (`source = calendar`) | Termin löschen |
+| fremder Termin ohne Stempelung | Stempelung anlegen | *nicht angeboten* |
+| Verweis nicht auflösbar | *nicht angeboten* | *nicht angeboten* |
+
+Zwei Regeln tragen diese Tabelle:
+
+- **Aus einem fehlenden Termin folgt nie das Löschen einer Stempelung.** Die
+  Zeiterfassung ist der führende Beleg für Arbeitszeit; wer seinen Kalender
+  aufräumt, darf damit keinen Nachweis beseitigen. Diese Richtung wird gar nicht
+  erst angeboten.
+- **Gelöscht wird im Kalender nur, was diese Software erkennbar selbst angelegt
+  hat** (Betreff enthält „Arbeitszeit"). Fremde Termine bleiben unangetastet,
+  auch wenn sie in der Arbeitszeit liegen.
+
+Ein Verweis, zu dem im gelesenen Zeitraum kein Termin liegt, wird einmal gezielt
+bei Google nachgefragt (`events.get`): nur so ist ein **gelöschter** von einem
+**aus dem Zeitraum heraus verschobenen** Termin zu unterscheiden. Bleibt das
+offen, wird bewusst nichts angeboten — ein „Termin neu anlegen" würde ihn sonst
+doppelt in den Kalender setzen.
+
+#### Nachvollziehbarkeit
+
+Jede Änderung an einer Stempelung läuft über das bestehende Änderungsprotokoll
+(*Zeiterfassung → Änderungsprotokoll*), mit dem Kanal **Kalender-Abgleich** und
+einem **Grund**, der die Termin-Nummer nennt und vermerkt, wenn die Zuordnung nur
+geraten war. Eine aus einem Termin neu angelegte Stempelung trägt
+`users_logs.source = 'calendar'` und ist damit von einer Karten-Stempelung
+(`card`), einer über die Namensliste (`kiosk`) und einer API-Korrektur
+(`correction`) unterscheidbar.
+
+#### Grenzen
+
+- **Kein Hintergrundlauf, keine Automatik.** Ein Dienst, der nachts Stempelzeiten
+  aus Kalenderterminen zieht, würde genau die Beweiskraft aufweichen, für die
+  eine Zeiterfassung da ist. Der Abgleich ist Handarbeit und soll es bleiben.
+- **Zeitbudget statt Fortschrittsbalken.** Laden und Übernehmen laufen in
+  Abschnitten (je ~12 bzw. ~15 Sekunden, unter dem 30-Sekunden-Limit der Seite),
+  wie die Neuberechnung des Arbeitszeitkontos. Reicht es nicht, sagt die Seite,
+  wie weit sie kam; ein weiterer Klick setzt dort an. Für große Zeiträume mit
+  vielen Mitarbeitern lieber in Monatsschritten vorgehen.
+- **Ein nicht lesbarer Kalender wird gemeldet, nicht als leer behandelt.** Sonst
+  stünde jede Stempelung als eine ohne Termin da und ließe sich zum Anlegen
+  anbieten — Doppelungen im Kalender wären die Folge.
+- **Ganztägige Termine** tragen keine Uhrzeit und werden nur angezeigt, nicht
+  verglichen.
+- **Offene Stempelungen** (noch nicht ausgestempelt) werden nur am Beginn
+  verglichen; ein Termin ohne Ende schließt sie nicht.
+- **Serien** werden über `singleEvents` in Einzeltermine aufgelöst.
+- Wurde eine Stempelung zwischen Vergleich und Übernahme von jemand anderem
+  geändert, wird die Zeile übersprungen statt überschrieben — dann neu
+  vergleichen.
+- `GoogleCalendarApi::ListCalendarEvents()` beherrscht auch `updatedMin` und
+  `syncToken` (Fortschreibung). Die Seite nutzt bewusst das volle Zeitfenster:
+  eine Gegenüberstellung will den ganzen Zeitraum sehen, nicht nur das zuletzt
+  Bewegte. Die Parameter stehen für Aufrufer bereit, die einen billigen Delta-Lauf
+  brauchen.

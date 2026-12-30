@@ -50,7 +50,7 @@ class PanelSmokeTest extends TestCase
         $employee = Employee::where('email', 'max@example.de')->first();
 
         $everyone = ['/admin', '/admin/absences', '/admin/work-days', '/admin/check-in-out', '/admin/worktime-report-page'];
-        $managerOnly = ['/admin/employees', '/admin/devices', '/admin/cardholders', '/admin/user-logs', '/admin/user-logs/create', '/admin/holidays', '/admin/manage-settings', '/admin/enroll-card'];
+        $managerOnly = ['/admin/employees', '/admin/devices', '/admin/cardholders', '/admin/user-logs', '/admin/user-logs/create', '/admin/holidays', '/admin/manage-settings', '/admin/enroll-card', '/admin/calendar-sync-page'];
 
         // Admin reaches everything.
         foreach ([...$everyone, ...$managerOnly] as $url) {
